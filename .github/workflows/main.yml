@@ -1,0 +1,78 @@
+name: Compilar Trenes de Create
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Busca el mod en el repositorio: el último .zip (o .rar/.7z) que trae el mod entero (tiene gradlew) y, encima,
+      # los de cambios que se subieron después. Solo usa los archivos de este mod (los que tienen "trenescreate"
+      # adentro), así que puede estar en el mismo repositorio que otros mods.
+      - name: Buscar el mod
+        run: |
+          shopt -s nullglob nocaseglob
+          listar() {
+            case "${1,,}" in
+              *.zip) unzip -Z1 "$1" ;;
+              *) if ! command -v lsar >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq unar >/dev/null; fi
+                 lsar "$1" ;;
+            esac
+          }
+          LISTA=()
+          for f in *.zip *.rar *.7z; do
+            t=$(git log -1 --format=%ct -- "$f")
+            if [ -n "$t" ] && listar "$f" | grep 'trenescreate' >/dev/null; then LISTA+=("$t|$f"); fi
+          done
+          BASE="$GITHUB_WORKSPACE"
+          if [ ${#LISTA[@]} -gt 0 ]; then
+            BASE="$GITHUB_WORKSPACE/_trenes"; rm -rf "$BASE"; mkdir -p "$BASE"
+            mapfile -t ORDEN < <(printf '%s\n' "${LISTA[@]}" | sort -t'|' -k1,1n -k2,2 | cut -d'|' -f2-)
+            # el más nuevo que trae el mod entero (tiene gradlew) es la base
+            DESDE=0
+            for i in "${!ORDEN[@]}"; do
+              if listar "${ORDEN[$i]}" | grep -E '(^|/)gradlew$' >/dev/null; then DESDE=$i; fi
+            done
+            for ((i=DESDE; i<${#ORDEN[@]}; i++)); do
+              f="${ORDEN[$i]}"
+              echo "Uso el archivo: $f"
+              case "${f,,}" in
+                *.zip) unzip -q -o "$f" -d "$BASE" ;;
+                *) unar -q -f -o "$BASE" "$f" ;;
+              esac
+            done
+          fi
+          # el gradlew de este mod (el que tiene mod_id=trenescreate al lado)
+          GRADLEW=""
+          while IFS= read -r g; do
+            if grep -qs '^mod_id=trenescreate' "$(dirname "$g")/gradle.properties"; then GRADLEW="$g"; break; fi
+          done < <(find "$BASE" -name gradlew -type f -not -path '*/.git/*' -not -path '*/build/*' | awk '{ print length, $0 }' | sort -n | cut -d' ' -f2-)
+          if [ -z "$GRADLEW" ]; then echo "::warning::Sube el archivo trenes-create-mod.zip al repositorio."; exit 0; fi
+          echo "PROYECTO=$(dirname "$GRADLEW")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
+        if: env.PROYECTO != ''
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: env.PROYECTO != ''
+
+      - name: Compilar
+        if: env.PROYECTO != ''
+        working-directory: ${{ env.PROYECTO }}
+        run: chmod +x ./gradlew && ./gradlew build --no-daemon
+
+      - uses: actions/upload-artifact@v7
+        if: env.PROYECTO != ''
+        with:
+          name: trenes-create-mod
+          path: ${{ env.PROYECTO }}/build/libs/*.jar
+          if-no-files-found: error
